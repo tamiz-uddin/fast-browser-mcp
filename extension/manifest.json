@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Fast Browser MCP Bridge",
+  "version": "2.1.0",
+  "description": "Low-latency local bridge (v2.1) with modal auto-focus, inner scroll, download tracking, self-healing macros, API capture, and live caption HUD.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "debugger",
+    "storage",
+    "alarms",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Fast Browser MCP v2",
+    "default_popup": "popup.html"
+  }
+}

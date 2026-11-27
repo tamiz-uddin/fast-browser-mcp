@@ -1,0 +1,27 @@
+{
+  "name": "fast-browser-mcp",
+  "version": "1.0.0",
+  "description": "Low-latency MCP server + Chrome Extension to control your live logged-in Chrome profile from Antigravity and Claude",
+  "type": "module",
+  "bin": {
+    "fast-browser-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "bridge": "tsx src/standalone-bridge.ts",
+    "sync-token": "node dist/sync-token.js",
+    "test": "tsx --test tests/bridge.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "ws": "^8.18.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/ws": "^8.5.14",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

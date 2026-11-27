@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fast Browser MCP</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        width: 330px;
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #111827;
+        color: #f3f4f6;
+        font-size: 13px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .title {
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .badge {
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .badge.on {
+        background: rgba(16, 185, 129, 0.2);
+        color: #34d399;
+      }
+      .badge.paused {
+        background: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+      }
+      .badge.off {
+        background: rgba(107, 114, 128, 0.25);
+        color: #9ca3af;
+      }
+      .card {
+        background: #1f2937;
+        border: 1px solid #374151;
+        border-radius: 8px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      .section-title {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #9ca3af;
+        margin-bottom: 6px;
+      }
+      label {
+        display: block;
+        font-size: 11px;
+        color: #9ca3af;
+        margin-bottom: 4px;
+      }
+      input,
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        background: #111827;
+        border: 1px solid #374151;
+        color: #f9fafb;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font-size: 12px;
+        margin-bottom: 8px;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 46px;
+        font-family: monospace;
+      }
+      .btn-row {
+        display: flex;
+        gap: 8px;
+      }
+      button {
+        flex: 1;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: none;
+        font-weight: 600;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #togglePauseBtn {
+        background: #f59e0b;
+        color: #111827;
+      }
+      #recordBtn {
+        background: #dc2626;
+        color: #ffffff;
+      }
+      #recordBtn.recording {
+        background: #10b981;
+        color: #06281e;
+      }
+      #saveBtn {
+        background: #2563eb;
+        color: #ffffff;
+      }
+      .meta {
+        color: #9ca3af;
+        font-size: 11px;
+        margin-top: 6px;
+      }
+      .error {
+        color: #f87171;
+        font-size: 11px;
+        margin-top: 4px;
+      }
+      .ok {
+        color: #34d399;
+        font-size: 11px;
+        margin-top: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <span class="title">Fast Browser MCP v2</span>
+      <span id="statusBadge" class="badge off">Checking...</span>
+    </div>
+
+    <div class="card">
+      <div class="btn-row">
+        <button id="togglePauseBtn" type="button">Pause AI Control</button>
+      </div>
+      <div id="errorText" class="error"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Live Macro Recorder</div>
+      <label for="macroNameInput">Macro Name (for zero-token AI replay)</label>
+      <input id="macroNameInput" type="text" placeholder="e.g. daily_dashboard_export" />
+      <div class="btn-row">
+        <button id="recordBtn" type="button">● Start Recording</button>
+      </div>
+      <div id="recorderStatus" class="meta"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Security &amp; Bridge</div>
+      <label for="blockedDomains">Blocked Domains (one per line)</label>
+      <textarea id="blockedDomains" placeholder="paypal.com&#10;mybank.com"></textarea>
+
+      <label for="portInput">Local Bridge Port</label>
+      <input id="portInput" type="number" value="19222" />
+
+      <label for="tokenInput">Bridge Token (auto-synced)</label>
+      <input id="tokenInput" type="password" placeholder="Auto-configured" />
+
+      <div class="btn-row">
+        <button id="saveBtn" type="button">Save &amp; Reconnect</button>
+      </div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
