@@ -217,7 +217,9 @@ export class BridgeServer {
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     res.setHeader("Content-Type", "application/json");
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    if (isAllowedExtensionOrigin(req.headers.origin) && req.headers.origin) {
+      res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+    }
     if (req.method === "GET" && req.url === "/health") {
       res.statusCode = 200;
       res.end(JSON.stringify({ ok: true }));
@@ -237,9 +239,18 @@ export class BridgeServer {
 
     if (req.method === "POST" && req.url === "/rpc") {
       try {
+        const MAX_BODY_BYTES = 10 * 1024 * 1024;
         const chunks: Buffer[] = [];
+        let totalBytes = 0;
         for await (const chunk of req) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_BODY_BYTES) {
+            res.statusCode = 413;
+            res.end(JSON.stringify({ ok: false, error: "Request body too large" }));
+            return;
+          }
+          chunks.push(buf);
         }
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           method: string;

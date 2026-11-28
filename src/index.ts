@@ -12,7 +12,7 @@ async function main(): Promise<void> {
 
   const server = new McpServer({
     name: "fast-browser-mcp",
-    version: "1.0.0",
+    version: "2.1.0",
   });
 
   registerBrowserTools(server, bridge);

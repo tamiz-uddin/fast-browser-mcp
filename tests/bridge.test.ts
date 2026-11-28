@@ -27,9 +27,10 @@ test("Fast Browser MCP v2: security, relay, intents, verification, network captu
   assert.equal(await primaryBridge.ensureStarted(), "hosted");
   assert.equal(await secondaryBridge.ensureStarted(), "relayed");
 
-  // Unauthenticated /health probe should succeed with 200
+  // Unauthenticated /health probe should succeed with 200 and NOT expose wildcard CORS
   const healthResp = await fetch(`http://127.0.0.1:${testPort}/health`);
   assert.equal(healthResp.status, 200);
+  assert.equal(healthResp.headers.get("access-control-allow-origin"), null);
 
   // Reject non-extension origin
   await assert.rejects(
@@ -117,6 +118,8 @@ test("Fast Browser MCP v2: security, relay, intents, verification, network captu
             verification: {
               urlChanged: { from: "https://app.example.com/login", to: "https://app.example.com/home" },
               alerts: ["Signed in successfully!"],
+              dialogs: [{ type: "confirm", message: "Proceed?", handledAs: "accept" }],
+              openedTabs: [{ tabId: 99, url: "https://app.example.com/oauth", title: "OAuth" }],
               newNetworkErrors: [],
               newConsoleErrors: [],
               selfHealed: [{ stepIndex: 1, healedBy: 'role+label("sign in")' }],
@@ -126,7 +129,25 @@ test("Fast Browser MCP v2: security, relay, intents, verification, network captu
               url: "https://app.example.com/home",
               title: "Home",
               formatted: 'URL: https://app.example.com/home\nTitle: Home\nInteractive Elements (1 of 1):\n[1] button "Export CSV"',
+              ...(params.screenshot ? { screenshotBase64: fakeJpegBase64 } : {}),
             },
+          },
+        })
+      );
+      return;
+    }
+
+    if (method === "extract") {
+      extWs.send(
+        JSON.stringify({
+          id,
+          ok: true,
+          result: {
+            tabId: 42,
+            url: "https://app.example.com/docs",
+            title: "Docs",
+            truncated: false,
+            text: params.mode === "markdown" ? "# Heading\n\n- Item 1" : "Heading Item 1",
           },
         })
       );
@@ -180,21 +201,49 @@ test("Fast Browser MCP v2: security, relay, intents, verification, network captu
   assert.match(diffText, /\[iframe\] \[NEW\/CHANGED\]/);
   assert.match(diffText, /unchanged elements omitted/);
 
-  // 2. Test 1-shot intents (fill_label + click_text + upload) and post-action verification
+  // 2. Test 1-shot intents (fill_label + click_text + multi-file upload + double_click + horizontal scroll + screenshot) and post-action verification
   const actRes = await client.callTool({
     name: "browser_act",
     arguments: {
+      screenshot: true,
       steps: [
         { action: "fill_label", label: "Email", value: "tamiz@example.com" },
         { action: "click_text", value: "Sign In" },
-        { action: "upload", filePath: "/tmp/example.png" },
+        { action: "double_click", ref: 1 },
+        { action: "right_click", ref: 1 },
+        { action: "drag", ref: 1, targetRef: 2 },
+        { action: "scroll", direction: "right", amount: 300 },
+        { action: "upload", filePaths: ["/tmp/example1.png", "/tmp/example2.png"] },
+        { action: "back" },
+        { action: "forward" },
       ],
+      dialogAction: "accept",
+      switchToNewTab: true,
     },
   });
-  const actText = (actRes.content as Array<{ type: string; text: string }>)[0].text;
+  const actContent = actRes.content as Array<{ type: string; text?: string; data?: string }>;
+  const actText = actContent[0].text || "";
   assert.match(actText, /URL changed:/);
   assert.match(actText, /Signed in successfully!/);
+  assert.match(actText, /Native JS dialogs handled: \[confirm\] "Proceed\?" -> accept/);
+  assert.match(actText, /New tab\(s\) opened: tab 99/);
   assert.match(actText, /Self-healed selectors:/);
+  assert.equal(actContent.length, 2);
+  assert.equal(actContent[1].type, "image");
+  assert.equal(actContent[1].data, fakeJpegBase64);
+
+  // 2b. Test browser_open history navigation (back / forward) and markdown extraction
+  const backRes = await client.callTool({
+    name: "browser_open",
+    arguments: { op: "back", tabId: 42 },
+  });
+  assert.match((backRes.content as Array<{ type: string; text: string }>)[0].text, /Tab 42 ready/);
+
+  const mdRes = await client.callTool({
+    name: "browser_extract",
+    arguments: { mode: "markdown" },
+  });
+  assert.match((mdRes.content as Array<{ type: string; text: string }>)[0].text, /# Heading\n\n- Item 1/);
 
   // 3. Test browser_network API capture & JSON body retrieval
   const netList = await client.callTool({
@@ -238,6 +287,56 @@ test("Fast Browser MCP v2: security, relay, intents, verification, network captu
     arguments: { op: "run", name: "live_recorded_flow" },
   });
   assert.match((replayRes.content as Array<{ type: string; text: string }>)[0].text, /Ran macro 'live_recorded_flow'/);
+
+  // 5. Test parameterized macros ({{var}}) + op='get' + missing-var validation
+  const saveParamRes = await client.callTool({
+    name: "browser_macro",
+    arguments: {
+      op: "save",
+      name: "search_template",
+      startUrl: "https://app.example.com/{{section}}",
+      steps: [{ action: "fill_label", label: "Search", value: "{{query}}", submit: true }],
+    },
+  });
+  assert.match(
+    (saveParamRes.content as Array<{ type: string; text: string }>)[0].text,
+    /variables: query, section/
+  );
+
+  const getParamRes = await client.callTool({
+    name: "browser_macro",
+    arguments: { op: "get", name: "search_template" },
+  });
+  assert.match(
+    (getParamRes.content as Array<{ type: string; text: string }>)[0].text,
+    /"variables": \[\s*"query",\s*"section"\s*\]/
+  );
+
+  const missingVarRes = await client.callTool({
+    name: "browser_macro",
+    arguments: { op: "run", name: "search_template", vars: { query: "invoice" } },
+  });
+  assert.equal(missingVarRes.isError, true);
+  assert.match(
+    (missingVarRes.content as Array<{ type: string; text: string }>)[0].text,
+    /requires variable\(s\): section/
+  );
+
+  const runParamRes = await client.callTool({
+    name: "browser_macro",
+    arguments: {
+      op: "run",
+      name: "search_template",
+      vars: { section: "billing", query: "invoice-42" },
+    },
+  });
+  assert.match(
+    (runParamRes.content as Array<{ type: string; text: string }>)[0].text,
+    /Ran macro 'search_template'/
+  );
+  const lastBatch = recordedBatches[recordedBatches.length - 1] as Array<{ value?: string }>;
+  assert.equal(lastBatch[0].value, "https://app.example.com/billing");
+  assert.equal(lastBatch[1].value, "invoice-42");
 
   // Cleanup
   extWs.close();

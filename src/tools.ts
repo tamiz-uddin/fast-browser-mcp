@@ -1,7 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeController } from "./bridge.js";
-import { ActionStep, deleteMacro, getMacro, listMacros, saveMacro } from "./macros.js";
+import {
+  ActionStep,
+  applyMacroVars,
+  deleteMacro,
+  extractMacroVars,
+  getMacro,
+  listMacros,
+  saveMacro,
+} from "./macros.js";
 
 export const selfHealingTargetSchema = z
   .object({
@@ -19,6 +27,8 @@ export const stepSchema = z.object({
   action: z
     .enum([
       "click",
+      "double_click",
+      "right_click",
       "click_text",
       "fill",
       "fill_label",
@@ -27,11 +37,14 @@ export const stepSchema = z.object({
       "select",
       "check",
       "hover",
+      "drag",
       "scroll",
       "wait_for",
       "wait_for_human",
       "wait_for_download",
       "navigate",
+      "back",
+      "forward",
       "upload",
     ])
     .describe(
@@ -52,6 +65,20 @@ export const stepSchema = z.object({
     .optional()
     .describe("Target input label/placeholder for action='fill_label' or fallback matching"),
   target: selfHealingTargetSchema,
+  targetRef: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Destination element [ref] for action='drag'"),
+  targetSelector: z
+    .string()
+    .optional()
+    .describe("Destination CSS selector for action='drag'"),
+  targetLabel: z
+    .string()
+    .optional()
+    .describe("Destination element label/text for action='drag'"),
   value: z
     .string()
     .optional()
@@ -62,6 +89,10 @@ export const stepSchema = z.object({
     .string()
     .optional()
     .describe("Absolute local file path for action='upload'"),
+  filePaths: z
+    .array(z.string())
+    .optional()
+    .describe("Multiple absolute local file paths for action='upload'"),
   clear: z
     .boolean()
     .optional()
@@ -71,15 +102,35 @@ export const stepSchema = z.object({
     .boolean()
     .optional()
     .describe("Desired checkbox state for 'check' action (default true)"),
-  direction: z.enum(["up", "down", "top", "bottom"]).optional().describe("Scroll direction"),
+  direction: z
+    .enum(["up", "down", "left", "right", "top", "bottom"])
+    .optional()
+    .describe("Scroll direction"),
   amount: z.number().int().positive().optional().describe("Scroll pixel distance (default 550)"),
   timeoutMs: z
     .number()
     .int()
     .positive()
     .optional()
-    .describe("Timeout in ms for wait_for, wait_for_human, or navigate"),
+    .describe("Timeout in ms for wait_for, wait_for_human, wait_for_download, or navigate"),
 });
+
+function computeBatchTimeout(steps: Array<{ action: string; timeoutMs?: number }>): number {
+  let total = 15000;
+  for (const s of steps) {
+    if (s.action === "wait_for_human") {
+      const humanWait = Math.min(Math.max(s.timeoutMs || 180000, 5000), 600000);
+      total += humanWait + 15000;
+    } else if (s.action === "wait_for_download") {
+      total += Math.min(Math.max(s.timeoutMs || 15000, 1000), 60000) + 5000;
+    } else if (s.action === "wait_for" || s.action === "navigate") {
+      total += Math.min(Math.max(s.timeoutMs || 12000, 1000), 30000) + 5000;
+    } else {
+      total += 10000;
+    }
+  }
+  return Math.min(Math.max(total, 30000), 660000);
+}
 
 interface SnapshotResult {
   tabId: number;
@@ -92,6 +143,8 @@ interface SnapshotResult {
 interface ActionVerification {
   urlChanged?: { from: string; to: string } | false;
   alerts?: string[];
+  dialogs?: Array<{ type: string; message: string; handledAs: string }>;
+  openedTabs?: Array<{ tabId: number; url: string; title: string }>;
   newNetworkErrors?: Array<Record<string, unknown>>;
   newConsoleErrors?: Array<Record<string, unknown>>;
   selfHealed?: Array<{ stepIndex: number; healedBy: string }>;
@@ -103,6 +156,20 @@ function formatVerification(v?: ActionVerification): string {
   const lines: string[] = [];
   if (v.urlChanged) {
     lines.push(`- URL changed: ${v.urlChanged.from} -> ${v.urlChanged.to}`);
+  }
+  if (v.openedTabs && v.openedTabs.length > 0) {
+    lines.push(
+      `- New tab(s) opened: ${v.openedTabs
+        .map((t) => `tab ${t.tabId} (${t.title || t.url || "about:blank"})`)
+        .join(", ")}`
+    );
+  }
+  if (v.dialogs && v.dialogs.length > 0) {
+    lines.push(
+      `- Native JS dialogs handled: ${v.dialogs
+        .map((d) => `[${d.type}] "${d.message}" -> ${d.handledAs}`)
+        .join("; ")}`
+    );
   }
   if (v.downloads && v.downloads.length > 0) {
     lines.push(
@@ -143,20 +210,20 @@ function errorResponse(err: unknown) {
 export function registerBrowserTools(server: McpServer, bridge: BridgeController): void {
   server.tool(
     "browser_open",
-    "Manage live logged-in Chrome tabs (open URL, list tabs, switch active tab, reload, or close tab). Automatically returns an interactive element snapshot (across main page + iframes) when opening or switching tabs.",
+    "Manage live logged-in Chrome tabs (open URL, list tabs, switch active tab, reload, back, forward, or close tab). Automatically returns an interactive element snapshot (across main page + iframes) when opening, switching, or navigating tabs.",
     {
       op: z
-        .enum(["open", "list", "switch", "close", "reload"])
+        .enum(["open", "list", "switch", "close", "reload", "back", "forward"])
         .default("open")
         .describe("Tab operation"),
       url: z.string().optional().describe("URL to open when op='open'"),
-      tabId: z.number().int().optional().describe("Target Chrome tabId for switch/close/reload"),
+      tabId: z.number().int().optional().describe("Target Chrome tabId for switch/close/reload/back/forward"),
       active: z.boolean().optional().default(true).describe("Focus the newly opened tab"),
       returnSnapshot: z
         .boolean()
         .optional()
         .default(true)
-        .describe("Automatically include a text snapshot after open/switch/reload"),
+        .describe("Automatically include a text snapshot after open/switch/reload/back/forward"),
       viewportOnly: z
         .boolean()
         .optional()
@@ -181,7 +248,7 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
 
         if (
           returnSnapshot &&
-          (op === "open" || op === "switch" || op === "reload") &&
+          (op === "open" || op === "switch" || op === "reload" || op === "back" || op === "forward") &&
           typeof tabRes?.tabId === "number"
         ) {
           try {
@@ -306,13 +373,39 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
         .optional()
         .default(false)
         .describe("Return only changed elements in the post-action snapshot"),
+      screenshot: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("Capture annotated Set-of-Mark JPEG screenshot after steps complete"),
+      dialogAction: z
+        .enum(["accept", "dismiss"])
+        .optional()
+        .default("accept")
+        .describe("How to automatically handle native JS alert/confirm/prompt dialogs if triggered"),
+      dialogPromptText: z
+        .string()
+        .optional()
+        .describe("Optional text to enter if a native window.prompt() dialog appears"),
+      switchToNewTab: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("If a step opens a new tab/popup, automatically switch to it and return its snapshot"),
     },
-    async ({ tabId, steps, returnSnapshot, viewportOnly, diff }) => {
+    async ({
+      tabId,
+      steps,
+      returnSnapshot,
+      viewportOnly,
+      diff,
+      screenshot,
+      dialogAction,
+      dialogPromptText,
+      switchToNewTab,
+    }) => {
       try {
-        const hasHumanWait = steps.some((s) => s.action === "wait_for_human");
-        const timeout = hasHumanWait
-          ? 240000
-          : Math.max(30000, steps.length * 10000);
+        const timeout = computeBatchTimeout(steps);
 
         const res = await bridge.call<{
           tabId: number;
@@ -320,15 +413,40 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
           results: unknown[];
           verification?: ActionVerification;
           snapshot?: SnapshotResult | null;
-        }>("act", { tabId, steps, returnSnapshot, viewportOnly, diff }, timeout);
+        }>(
+          "act",
+          {
+            tabId,
+            steps,
+            returnSnapshot,
+            viewportOnly,
+            diff,
+            screenshot,
+            dialogAction,
+            dialogPromptText,
+            switchToNewTab,
+          },
+          timeout
+        );
 
         const summary = `Completed ${res.stepsCompleted} step(s) on tab ${res.tabId}.${formatVerification(
           res.verification
         )}`;
         const text = res.snapshot ? `${summary}\n\n${res.snapshot.formatted}` : summary;
-        return {
-          content: [{ type: "text" as const, text }],
-        };
+        const content: Array<
+          | { type: "text"; text: string }
+          | { type: "image"; data: string; mimeType: string }
+        > = [{ type: "text", text }];
+
+        if (res.snapshot?.screenshotBase64) {
+          content.push({
+            type: "image",
+            data: res.snapshot.screenshotBase64,
+            mimeType: "image/jpeg",
+          });
+        }
+
+        return { content };
       } catch (err) {
         return errorResponse(err);
       }
@@ -337,10 +455,13 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
 
   server.tool(
     "browser_extract",
-    "Extract clean readable text, visible links, or parsed HTML tables from the current Chrome tab without raw DOM bloat.",
+    "Extract clean readable text, structured markdown (headings, lists, code, links), visible links, or parsed HTML tables from the current Chrome tab (including iframes) without raw DOM bloat.",
     {
       tabId: z.number().int().optional().describe("Optional tabId (defaults to active Chrome tab)"),
-      mode: z.enum(["text", "links", "tables"]).default("text").describe("Extraction format"),
+      mode: z
+        .enum(["text", "markdown", "links", "tables"])
+        .default("text")
+        .describe("Extraction format"),
       selector: z.string().optional().describe("Optional CSS selector to scope extraction"),
       maxChars: z
         .number()
@@ -349,7 +470,7 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
         .max(50000)
         .optional()
         .default(12000)
-        .describe("Max characters when mode='text'"),
+        .describe("Max characters when mode='text' or 'markdown'"),
     },
     async ({ tabId, mode, selector, maxChars }) => {
       try {
@@ -360,7 +481,7 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
           maxChars,
         });
         const output =
-          mode === "text" && typeof data.text === "string"
+          (mode === "text" || mode === "markdown") && typeof data.text === "string"
             ? `URL: ${data.url}\nTitle: ${data.title}\n\n${data.text}`
             : JSON.stringify(data, null, 2);
         return {
@@ -417,27 +538,50 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
 
   server.tool(
     "browser_macro",
-    "Save, list, run, or delete deterministic self-healing browser macros (including macros recorded live from the Chrome Extension popup) for <1s zero-token replay.",
+    "Save, inspect, list, run, or delete deterministic self-healing browser macros (supports {{var}} template variables and macros recorded live from the Chrome Extension popup) for <1s zero-token replay.",
     {
-      op: z.enum(["list", "save", "run", "delete"]).describe("Macro operation"),
+      op: z.enum(["list", "get", "save", "run", "delete"]).describe("Macro operation"),
       name: z.string().optional().describe("Macro identifier (letters, numbers, '-', '_')"),
       description: z.string().optional().describe("Description when saving a macro"),
       startUrl: z.string().optional().describe("Optional starting URL navigated before running steps"),
       steps: z
         .array(stepSchema)
         .optional()
-        .describe("Steps to save (include 'target' metadata for automatic self-healing)"),
+        .describe("Steps to save (include 'target' metadata for automatic self-healing; supports {{var}} placeholders)"),
+      vars: z
+        .record(z.string())
+        .optional()
+        .describe("Template variables to interpolate into {{var}} placeholders when op='run'"),
       tabId: z.number().int().optional().describe("Optional tabId when op='run'"),
     },
-    async ({ op, name, description, startUrl, steps, tabId }) => {
+    async ({ op, name, description, startUrl, steps, vars, tabId }) => {
       try {
         if (op === "list") {
+          const macros = listMacros().map((m) => ({
+            ...m,
+            variables: extractMacroVars(m),
+          }));
           return {
-            content: [{ type: "text" as const, text: JSON.stringify(listMacros(), null, 2) }],
+            content: [{ type: "text" as const, text: JSON.stringify(macros, null, 2) }],
           };
         }
         if (!name) {
           throw new Error(`'name' is required for macro op='${op}'.`);
+        }
+        if (op === "get") {
+          const macro = getMacro(name);
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  { ...macro, variables: extractMacroVars(macro) },
+                  null,
+                  2
+                ),
+              },
+            ],
+          };
         }
         if (op === "delete") {
           const deleted = deleteMacro(name);
@@ -460,27 +604,31 @@ export function registerBrowserTools(server: McpServer, bridge: BridgeController
             startUrl,
             steps: steps as ActionStep[],
           });
+          const detectedVars = extractMacroVars(saved);
           return {
             content: [
               {
                 type: "text" as const,
-                text: `Saved macro '${saved.name}' with ${saved.steps.length} step(s).`,
+                text: `Saved macro '${saved.name}' with ${saved.steps.length} step(s)${
+                  detectedVars.length > 0 ? ` (variables: ${detectedVars.join(", ")})` : ""
+                }.`,
               },
             ],
           };
         }
 
         const macro = getMacro(name);
-        const runSteps: ActionStep[] = macro.startUrl
-          ? [{ action: "navigate", value: macro.startUrl }, ...macro.steps]
-          : macro.steps;
+        const resolved = applyMacroVars(macro, vars);
+        const runSteps: ActionStep[] = resolved.startUrl
+          ? [{ action: "navigate", value: resolved.startUrl }, ...resolved.steps]
+          : resolved.steps;
 
         const res = await bridge.call<{
           tabId: number;
           stepsCompleted: number;
           verification?: ActionVerification;
           snapshot?: SnapshotResult | null;
-        }>("act", { tabId, steps: runSteps, returnSnapshot: true }, 60000);
+        }>("act", { tabId, steps: runSteps, returnSnapshot: true }, computeBatchTimeout(runSteps));
 
         return {
           content: [

@@ -1,5 +1,5 @@
 (() => {
-  if (window.__fbm && window.__fbm.version === "2.1.0") {
+  if (window.__fbm && window.__fbm.version === "2.3.0") {
     return;
   }
 
@@ -325,10 +325,25 @@
         tag === "input" && (inputType === "checkbox" || inputType === "radio")
           ? Boolean(el.checked)
           : undefined;
+      const ariaExpanded = el.getAttribute("aria-expanded");
+      const expanded =
+        ariaExpanded === "true" ? true : ariaExpanded === "false" ? false : undefined;
+      const selected = el.getAttribute("aria-selected") === "true" ? true : undefined;
+      const pressed = el.getAttribute("aria-pressed") === "true" ? true : undefined;
+      let options = undefined;
+      if (tag === "select" && el.options && el.options.length > 0) {
+        options = Array.from(el.options)
+          .slice(0, 6)
+          .map((o) => cleanText(o.text || o.value, 30))
+          .filter(Boolean);
+        if (el.options.length > 6) {
+          options.push(`+${el.options.length - 6} more`);
+        }
+      }
       const disabled = Boolean(el.disabled || el.getAttribute("aria-disabled") === "true");
       const href = tag === "a" ? cleanText(el.getAttribute("href") || "", 80) : undefined;
 
-      const sig = `${role}|${label}|${value}|${checked ?? ""}|${disabled}`;
+      const sig = `${role}|${label}|${value}|${checked ?? ""}|${expanded ?? ""}|${selected ?? ""}|${disabled}`;
       nextSignatures.add(sig);
       const isChangedOrNew = !prevSignatures.has(sig);
 
@@ -338,7 +353,11 @@
         role,
         label,
         ...(value ? { value } : {}),
+        ...(options && options.length > 0 ? { options } : {}),
         ...(checked !== undefined ? { checked } : {}),
+        ...(expanded !== undefined ? { expanded } : {}),
+        ...(selected !== undefined ? { selected } : {}),
+        ...(pressed !== undefined ? { pressed } : {}),
         ...(disabled ? { disabled: true } : {}),
         ...(href ? { href } : {}),
         inViewport: entry.inViewport,
@@ -608,6 +627,7 @@
       elRefFound: el,
       x: cx,
       y: cy,
+      frameUrl: location.href,
       healedBy,
       matchedLabel: getLabel(el),
       tag: el.tagName.toLowerCase(),
@@ -728,12 +748,21 @@
       // Scroll a specific container if selector points to a scrollable element
       if (step.selector) {
         const container = safeQuerySelector(step.selector);
-        if (container && container.scrollHeight > container.clientHeight + 10) {
+        const canScrollY = container && container.scrollHeight > container.clientHeight + 10;
+        const canScrollX = container && container.scrollWidth > container.clientWidth + 10;
+        if (container && (canScrollY || canScrollX)) {
           if (dir === "top") container.scrollTop = 0;
           else if (dir === "bottom") container.scrollTop = container.scrollHeight;
           else if (dir === "up") container.scrollTop -= amt;
+          else if (dir === "left") container.scrollLeft -= amt;
+          else if (dir === "right") container.scrollLeft += amt;
           else container.scrollTop += amt;
-          return { ok: true, container: step.selector, scrollTop: Math.round(container.scrollTop) };
+          return {
+            ok: true,
+            container: step.selector,
+            scrollTop: Math.round(container.scrollTop),
+            scrollLeft: Math.round(container.scrollLeft),
+          };
         }
       }
 
@@ -756,6 +785,8 @@
         if (dir === "top") modalScroller.scrollTop = 0;
         else if (dir === "bottom") modalScroller.scrollTop = modalScroller.scrollHeight;
         else if (dir === "up") modalScroller.scrollTop -= amt;
+        else if (dir === "left") modalScroller.scrollLeft -= amt;
+        else if (dir === "right") modalScroller.scrollLeft += amt;
         else modalScroller.scrollTop += amt;
         return { ok: true, scrolledModal: true, scrollTop: Math.round(modalScroller.scrollTop) };
       }
@@ -764,8 +795,10 @@
       else if (dir === "bottom")
         window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
       else if (dir === "up") window.scrollBy({ top: -amt, behavior: "instant" });
+      else if (dir === "left") window.scrollBy({ left: -amt, behavior: "instant" });
+      else if (dir === "right") window.scrollBy({ left: amt, behavior: "instant" });
       else window.scrollBy({ top: amt, behavior: "instant" });
-      return { ok: true, scrollY: Math.round(window.scrollY) };
+      return { ok: true, scrollY: Math.round(window.scrollY), scrollX: Math.round(window.scrollX) };
     }
 
     if (action === "wait_for") {
@@ -1089,6 +1122,68 @@
     return { ok: true };
   }
 
+  function domToMarkdown(root) {
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE", "IFRAME"]);
+
+    function walk(node) {
+      if (!node) return "";
+      if (node.nodeType === Node.TEXT_NODE) {
+        return (node.nodeValue || "").replace(/\s+/g, " ");
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return "";
+      const el = node;
+      if (SKIP_TAGS.has(el.tagName) || isInternalUi(el)) return "";
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return "";
+
+      const tag = el.tagName.toLowerCase();
+      if (tag === "br") return "\n";
+      if (tag === "hr") return "\n---\n";
+
+      if (tag === "pre") {
+        const code = (el.innerText || el.textContent || "").trimEnd();
+        return code ? `\n\`\`\`\n${code}\n\`\`\`\n` : "";
+      }
+
+      const inner = Array.from(el.childNodes).map(walk).join("");
+      const trimmed = inner.trim();
+      if (!trimmed) return "";
+
+      if (/^h[1-6]$/.test(tag)) {
+        const level = Number(tag[1]);
+        return `\n${"#".repeat(level)} ${trimmed}\n`;
+      }
+      if (tag === "a") {
+        const href = el.getAttribute("href");
+        if (href && !href.startsWith("javascript:")) {
+          try {
+            const abs = new URL(href, location.href).href;
+            return `[${trimmed}](${abs})`;
+          } catch {
+            return `[${trimmed}](${href})`;
+          }
+        }
+        return trimmed;
+      }
+      if (tag === "code") return `\`${trimmed}\``;
+      if (tag === "strong" || tag === "b") return `**${trimmed}**`;
+      if (tag === "em" || tag === "i") return `*${trimmed}*`;
+      if (tag === "blockquote") {
+        return `\n${trimmed.split("\n").map((l) => `> ${l}`).join("\n")}\n`;
+      }
+      if (tag === "li") return `\n- ${trimmed}`;
+      if (["p", "div", "section", "article", "header", "footer", "main", "ul", "ol"].includes(tag)) {
+        return `\n${trimmed}\n`;
+      }
+      return inner;
+    }
+
+    return walk(root)
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
   function extract(options = {}) {
     const mode = options.mode || "text";
     const maxChars = Number(options.maxChars || 12000);
@@ -1097,6 +1192,16 @@
       throw new Error(
         options.selector ? `Selector '${options.selector}' not found` : "Document body not ready"
       );
+    }
+
+    if (mode === "markdown") {
+      const md = domToMarkdown(root);
+      return {
+        url: location.href,
+        title: document.title,
+        truncated: md.length > maxChars,
+        text: md.slice(0, maxChars),
+      };
     }
 
     if (mode === "links") {
@@ -1136,8 +1241,29 @@
     };
   }
 
+  function checkWaitCondition(options = {}) {
+    if (options.selector) {
+      const found = safeQuerySelector(options.selector);
+      if (found && isVisible(found)) return { matched: options.selector };
+    } else if (options.value) {
+      const bodyText = document.body?.innerText || "";
+      if (bodyText.toLowerCase().includes(String(options.value).toLowerCase())) {
+        return { matched: options.value };
+      }
+    }
+    return { matched: null };
+  }
+
+  function extractSafe(options = {}) {
+    try {
+      return { ok: true, ...extract(options) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   window.__fbm = {
-    version: "2.1.0",
+    version: "2.3.0",
     snapshot,
     collectFrameSnapshot,
     applyGlobalOverlay,
@@ -1145,6 +1271,7 @@
     resolveElement: resolveElementSerializable,
     triggerElementClickFallback,
     domStep,
+    checkWaitCondition,
     waitForDomQuiet,
     getAlerts,
     getIframeOffset,
@@ -1153,5 +1280,6 @@
     startRecorder,
     stopRecorder,
     extract,
+    extractSafe,
   };
 })();

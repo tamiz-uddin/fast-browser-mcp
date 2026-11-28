@@ -4,6 +4,8 @@ import { getMacrosDir } from "./config.js";
 
 export type StepActionType =
   | "click"
+  | "double_click"
+  | "right_click"
   | "click_text"
   | "fill"
   | "fill_label"
@@ -12,11 +14,14 @@ export type StepActionType =
   | "select"
   | "check"
   | "hover"
+  | "drag"
   | "scroll"
   | "wait_for"
   | "wait_for_human"
   | "wait_for_download"
   | "navigate"
+  | "back"
+  | "forward"
   | "upload";
 
 export interface SelfHealingTarget {
@@ -34,12 +39,16 @@ export interface ActionStep {
   selector?: string;
   label?: string;
   target?: SelfHealingTarget;
+  targetRef?: number;
+  targetSelector?: string;
+  targetLabel?: string;
   value?: string;
   filePath?: string;
+  filePaths?: string[];
   clear?: boolean;
   submit?: boolean;
   checked?: boolean;
-  direction?: "up" | "down" | "top" | "bottom";
+  direction?: "up" | "down" | "left" | "right" | "top" | "bottom";
   amount?: number;
   timeoutMs?: number;
 }
@@ -112,4 +121,72 @@ export function deleteMacro(name: string): boolean {
   }
   fs.unlinkSync(filePath);
   return true;
+}
+
+const VAR_PATTERN = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+
+function collectVarsFromValue(val: unknown, out: Set<string>): void {
+  if (typeof val === "string") {
+    for (const m of val.matchAll(VAR_PATTERN)) {
+      if (m[1]) out.add(m[1]);
+    }
+  } else if (Array.isArray(val)) {
+    for (const item of val) collectVarsFromValue(item, out);
+  } else if (val && typeof val === "object") {
+    for (const v of Object.values(val)) collectVarsFromValue(v, out);
+  }
+}
+
+export function extractMacroVars(macro: Pick<MacroDefinition, "startUrl" | "steps">): string[] {
+  const vars = new Set<string>();
+  collectVarsFromValue(macro.startUrl, vars);
+  collectVarsFromValue(macro.steps, vars);
+  return Array.from(vars).sort();
+}
+
+function interpolateValue<T>(val: T, vars: Record<string, string>, missing: Set<string>): T {
+  if (typeof val === "string") {
+    return val.replace(VAR_PATTERN, (full, key: string) => {
+      if (Object.prototype.hasOwnProperty.call(vars, key)) {
+        return vars[key];
+      }
+      missing.add(key);
+      return full;
+    }) as unknown as T;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => interpolateValue(item, vars, missing)) as unknown as T;
+  }
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = interpolateValue(v, vars, missing);
+    }
+    return out as T;
+  }
+  return val;
+}
+
+export function applyMacroVars(
+  macro: MacroDefinition,
+  vars?: Record<string, string>
+): { startUrl?: string; steps: ActionStep[] } {
+  const required = extractMacroVars(macro);
+  if (required.length === 0) {
+    return { startUrl: macro.startUrl, steps: macro.steps };
+  }
+  const provided = vars || {};
+  const missing = new Set<string>();
+  const startUrl = macro.startUrl
+    ? interpolateValue(macro.startUrl, provided, missing)
+    : undefined;
+  const steps = interpolateValue(macro.steps, provided, missing);
+  if (missing.size > 0) {
+    throw new Error(
+      `Macro '${macro.name}' requires variable(s): ${Array.from(missing)
+        .sort()
+        .join(", ")}. Pass them via 'vars'.`
+    );
+  }
+  return { startUrl, steps };
 }
