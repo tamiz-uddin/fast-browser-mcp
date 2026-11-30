@@ -16,6 +16,7 @@ export type StepActionType =
   | "hover"
   | "drag"
   | "scroll"
+  | "wait"
   | "wait_for"
   | "wait_for_human"
   | "wait_for_download"

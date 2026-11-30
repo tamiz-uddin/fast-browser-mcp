@@ -1119,6 +1119,13 @@ async function executeSingleStep(tabId, step) {
     return { action, ...res };
   }
 
+  if (action === "wait") {
+    // Fixed pause, e.g. while an upload or animation finishes. Duration from timeoutMs (default 1000ms).
+    const waitMs = Math.min(Math.max(Number(step.timeoutMs || 1000), 50), 30000);
+    await new Promise((r) => setTimeout(r, waitMs));
+    return { action, ok: true, waitedMs: waitMs };
+  }
+
   if (action === "wait_for") {
     const timeoutMs = Math.min(Math.max(Number(step.timeoutMs || 5000), 100), 25000);
     if (!step.selector && !step.value) {

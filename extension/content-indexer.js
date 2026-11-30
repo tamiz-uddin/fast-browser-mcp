@@ -1,5 +1,5 @@
 (() => {
-  if (window.__fbm && window.__fbm.version === "2.3.0") {
+  if (window.__fbm && window.__fbm.version === "2.3.1") {
     return;
   }
 
@@ -40,6 +40,63 @@
     }
     const rect = el.getBoundingClientRect();
     return rect.width >= 4 && rect.height >= 4;
+  }
+
+  // Returns the part of el's box that is actually visible, after clipping by every ancestor
+  // with overflow != visible (scrolling lists inside modals, carousels) and by the frame's
+  // viewport. Coordinates are relative to el's own document. Returns null when fully clipped.
+  function getVisibleRect(el) {
+    const r = el.getBoundingClientRect();
+    let left = r.left;
+    let top = r.top;
+    let right = r.right;
+    let bottom = r.bottom;
+    const view = el.ownerDocument?.defaultView || window;
+    const root = el.ownerDocument?.documentElement;
+
+    let node = el.parentElement || el.getRootNode()?.host || null;
+    while (node && node !== root && node !== el.ownerDocument?.body) {
+      const style = view.getComputedStyle(node);
+      if (style.position === "fixed") {
+        // Fixed ancestors are not clipped by anything above them except the viewport
+        const clipsX = style.overflowX !== "visible";
+        const clipsY = style.overflowY !== "visible";
+        if (clipsX || clipsY) {
+          const cr = node.getBoundingClientRect();
+          if (clipsX) {
+            left = Math.max(left, cr.left);
+            right = Math.min(right, cr.right);
+          }
+          if (clipsY) {
+            top = Math.max(top, cr.top);
+            bottom = Math.min(bottom, cr.bottom);
+          }
+        }
+        break;
+      }
+      const clipsX = style.overflowX !== "visible";
+      const clipsY = style.overflowY !== "visible";
+      if (clipsX || clipsY) {
+        const cr = node.getBoundingClientRect();
+        if (clipsX) {
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        if (clipsY) {
+          top = Math.max(top, cr.top);
+          bottom = Math.min(bottom, cr.bottom);
+        }
+        if (right - left < 1 || bottom - top < 1) return null;
+      }
+      node = node.parentElement || node.getRootNode()?.host || null;
+    }
+
+    left = Math.max(left, 0);
+    top = Math.max(top, 0);
+    right = Math.min(right, view.innerWidth);
+    bottom = Math.min(bottom, view.innerHeight);
+    if (right - left < 1 || bottom - top < 1) return null;
+    return { left, top, width: right - left, height: bottom - top };
   }
 
   function isInputLike(el) {
@@ -271,7 +328,15 @@
       const y = Math.round(r.top + frameOffset.y);
       const width = Math.round(r.width);
       const height = Math.round(r.height);
-      const inViewport = x + width > 0 && y + height > 0 && x < vw && y < vh;
+      // An element is only "in viewport" if some of it is actually visible, i.e. not
+      // scrolled out of an overflow container such as a list inside a modal.
+      const vis = getVisibleRect(el);
+      let inViewport = false;
+      if (vis) {
+        const vx = vis.left + frameOffset.x;
+        const vy = vis.top + frameOffset.y;
+        inViewport = vx + vis.width > 0 && vy + vis.height > 0 && vx < vw && vy < vh;
+      }
       return { el, x, y, width, height, inViewport };
     });
 
@@ -446,17 +511,19 @@
     for (const m of globalMappings || []) {
       const entry = refMap.get(m.localRef);
       if (!entry || !entry.el || !entry.el.isConnected) continue;
-      const r = entry.el.getBoundingClientRect();
-      const inViewport =
-        r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
+      // Draw only the visible part of the element; skip it if it is scrolled/clipped out of view
+      const vis = getVisibleRect(entry.el);
+      if (!vis) continue;
+      const offX = entry.frameOffset?.x || 0;
+      const offY = entry.frameOffset?.y || 0;
       items.push({
         displayRef: m.globalRef,
-        inViewport,
+        inViewport: true,
         rect: {
-          x: Math.round(r.left),
-          y: Math.round(r.top),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
+          x: Math.round(vis.left + offX),
+          y: Math.round(vis.top + offY),
+          width: Math.round(vis.width),
+          height: Math.round(vis.height),
         },
       });
     }
@@ -1263,7 +1330,7 @@
   }
 
   window.__fbm = {
-    version: "2.3.0",
+    version: "2.3.1",
     snapshot,
     collectFrameSnapshot,
     applyGlobalOverlay,

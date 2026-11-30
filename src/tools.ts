@@ -39,6 +39,7 @@ export const stepSchema = z.object({
       "hover",
       "drag",
       "scroll",
+      "wait",
       "wait_for",
       "wait_for_human",
       "wait_for_download",
@@ -48,7 +49,7 @@ export const stepSchema = z.object({
       "upload",
     ])
     .describe(
-      "Action type ('click_text' & 'fill_label' work in 1 shot without taking a snapshot first; 'wait_for_human' pauses with an on-screen Continue banner for OTP/2FA/payment)"
+      "Action type ('click_text' & 'fill_label' work in 1 shot without taking a snapshot first; 'wait' pauses for timeoutMs (default 1000ms, max 30000ms); 'wait_for_human' pauses with an on-screen Continue banner for OTP/2FA/payment)"
     ),
   ref: z
     .number()
@@ -112,7 +113,9 @@ export const stepSchema = z.object({
     .int()
     .positive()
     .optional()
-    .describe("Timeout in ms for wait_for, wait_for_human, wait_for_download, or navigate"),
+    .describe(
+      "Pause duration in ms for wait, or timeout in ms for wait_for, wait_for_human, wait_for_download, or navigate"
+    ),
 });
 
 function computeBatchTimeout(steps: Array<{ action: string; timeoutMs?: number }>): number {
@@ -123,6 +126,8 @@ function computeBatchTimeout(steps: Array<{ action: string; timeoutMs?: number }
       total += humanWait + 15000;
     } else if (s.action === "wait_for_download") {
       total += Math.min(Math.max(s.timeoutMs || 15000, 1000), 60000) + 5000;
+    } else if (s.action === "wait") {
+      total += Math.min(Math.max(s.timeoutMs || 1000, 50), 30000) + 2000;
     } else if (s.action === "wait_for" || s.action === "navigate") {
       total += Math.min(Math.max(s.timeoutMs || 12000, 1000), 30000) + 5000;
     } else {
